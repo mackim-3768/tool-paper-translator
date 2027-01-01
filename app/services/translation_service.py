@@ -10,6 +10,8 @@ class TranslationService:
     """PDF → 번역 → PDF 최소 파이프라인 서비스."""
 
     def __init__(self, max_chars_per_chunk: int = 3000) -> None:
+        if max_chars_per_chunk < 1:
+            raise ValueError("max_chars_per_chunk must be positive")
         self._parser = PDFParser()
         self._llm = LLMClient()
         self._generator = PDFGenerator()
@@ -29,10 +31,13 @@ class TranslationService:
 
         translated_chunks: List[str] = []
         for chunk in chunks:
-            translated = self._llm.translate_chunk(chunk)
-            translated_chunks.append(translated)
+            # 경계의 공백은 번역하지 않고 원문 그대로 복원한다.
+            if chunk.isspace():
+                translated_chunks.append(chunk)
+            else:
+                translated_chunks.append(self._llm.translate_chunk(chunk))
 
-        translated_text = "\n\n".join(translated_chunks)
+        translated_text = "".join(translated_chunks)
         translated_paragraphs = translated_text.split("\n\n")
 
         self._generator.generate(translated_paragraphs, output_pdf)
@@ -48,20 +53,24 @@ class TranslationService:
 
     def _split_into_chunks(self, text: str) -> List[str]:
         chunks: List[str] = []
-        current = []
-        current_len = 0
-
-        for part in text.split("\n\n"):
-            part_len = len(part)
-            if current_len + part_len > self._max_chars_per_chunk and current:
-                chunks.append("\n\n".join(current))
-                current = [part]
-                current_len = part_len
+        start = 0
+        while start < len(text):
+            limit = min(start + self._max_chars_per_chunk, len(text))
+            if text[start].isspace():
+                end = start + 1
+                while end < limit and text[end].isspace():
+                    end += 1
             else:
-                current.append(part)
-                current_len += part_len
-
-        if current:
-            chunks.append("\n\n".join(current))
-
+                end = limit
+                # 문단, 줄, 단어 순으로 경계를 찾고 긴 단어만 글자 수로 자른다.
+                if end < len(text) and not text[end].isspace():
+                    for separator in ("\n\n", "\n", " "):
+                        boundary = text.rfind(separator, start + 1, end)
+                        if boundary != -1:
+                            end = boundary
+                            break
+                while text[end - 1].isspace():
+                    end -= 1
+            chunks.append(text[start:end])
+            start = end
         return chunks
